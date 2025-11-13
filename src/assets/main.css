@@ -8,17 +8,7 @@ a,
 
 @media (hover: hover) {}
 
-@media (min-width: 1024px) {
-  body {
-    display: flex;
-    place-items: center;
-  }
-
-  #app {
-    display: grid;
-    width: 100%;
-  }
-}
+/* 移除 Vue #app 相关样式，Astro 不需要 */
 
 .gsc-refinementsArea {
   border-bottom: 1px solid var(--divider-color) !important;

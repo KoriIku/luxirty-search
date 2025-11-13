@@ -1,0 +1,865 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+
+const query = Astro.url.searchParams.get('q') || '';
+const googleCseCx = import.meta.env.VITE_GOOGLE_CSE_CX;
+
+// 设置页面标题
+const title = query ? `${query} - Luxirty Search` : 'Luxirty Search';
+---
+
+<BaseLayout title={title}>
+  <div class="my-container">
+    <div class="search-container" id="searchContainer">
+      <h1 class="search-title" onclick="window.location.href='/'">Luxirty Search</h1>
+      <div class="gcse-searchbox"></div>
+    </div>
+    <div class="search-result-zone">
+      <div class="gcse-searchresults" data-linkTarget="_blank" data-refinementStyle="link"></div>
+    </div>
+    <footer>
+      <p>
+        &copy; Create by <a href="https://luxirty.com/posts/luxirty-search/" target="_blank">Luxirty</a> with &hearts; |
+        Open Source on <a href="https://github.com/KoriIku/luxiry-search" target="_blank">
+          GitHub
+        </a>
+      </p>
+    </footer>
+  </div>
+
+  <script define:vars={{ googleCseCx }}>
+    // 如果没有查询参数，重定向到首页
+    const urlParams = new URLSearchParams(window.location.search);
+    if (!urlParams.get('q')) {
+      window.location.href = '/';
+    }
+
+    // 加载 Google CSE
+    (function() {
+      const script = document.createElement('script');
+      script.src = `https://cse.google.com/cse.js?cx=${googleCseCx}`;
+      script.async = true;
+      document.head.appendChild(script);
+    })();
+
+    // 自动翻页功能相关变量
+    let isLoadingNextPage = false; // 标记是否正在加载下一页，防止重复触发
+    let scrollTimeout = null; // 滚动防抖定时器
+    let savedScrollPosition = 0; // 保存滚动位置，用于无缝加载
+    let scrollRestoreRAF = null; // 滚动位置恢复的 requestAnimationFrame ID
+    let isRestoringScroll = false; // 是否正在恢复滚动位置
+    const DEBUG = false; // 调试模式开关，生产环境设为 false
+
+    // 保存的旧结果，用于追加
+    let savedOldResults = [];
+    let isAppendingMode = false;
+    let lastPageNumber = 1;
+    let accumulatedResults = new Map(); // 使用 Map 存储累积的结果，key 是标题
+    
+    // 暴露到全局作用域，方便调试
+    window.isAppendingMode = false;
+    window.savedOldResults = [];
+
+    // 无缝加载下一页内容（追加到当前页面底部）
+    function loadNextPageSeamlessly(nextPageLink) {
+      if (DEBUG) console.log('=== loadNextPageSeamlessly 被调用 ===');
+      
+      // 保存当前滚动位置
+      savedScrollPosition = window.pageYOffset || document.documentElement.scrollTop;
+      if (DEBUG) console.log('保存滚动位置:', savedScrollPosition);
+      
+      // 设置滚动恢复模式
+      isRestoringScroll = true;
+      
+      // 使用 requestAnimationFrame 监控并恢复滚动位置（性能更好）
+      const restoreScroll = () => {
+        if (!isRestoringScroll) return;
+        
+        const currentScroll = window.pageYOffset || document.documentElement.scrollTop;
+        if (Math.abs(currentScroll - savedScrollPosition) > 1 && savedScrollPosition > 0) {
+          window.scrollTo({
+            top: savedScrollPosition,
+            behavior: 'instant'
+          });
+        }
+        
+        scrollRestoreRAF = requestAnimationFrame(restoreScroll);
+      };
+      
+      // 停止之前的监控
+      if (scrollRestoreRAF !== null) {
+        cancelAnimationFrame(scrollRestoreRAF);
+      }
+      
+      // 开始监控
+      scrollRestoreRAF = requestAnimationFrame(restoreScroll);
+      
+      // 获取搜索结果容器
+      const resultsContainer = document.querySelector('.gsc-results');
+      if (!resultsContainer) {
+        if (DEBUG) console.error('未找到搜索结果容器');
+        return false;
+      }
+
+      // 保存当前所有搜索结果（深拷贝）
+      const allCurrentResults = Array.from(resultsContainer.querySelectorAll('.gsc-webResult'));
+      if (DEBUG) console.log('当前结果数量:', allCurrentResults.length);
+      
+      savedOldResults = allCurrentResults.map(result => result.cloneNode(true));
+      
+      // 找到最后一个结果，用于插入加载提示
+      const lastResult = allCurrentResults[allCurrentResults.length - 1];
+      
+      // 创建一个加载提示（带动画效果）
+      const loadingIndicator = document.createElement('div');
+      loadingIndicator.id = 'auto-scroll-loading';
+      loadingIndicator.style.cssText = `
+        text-align: center;
+        padding: 20px;
+        color: var(--color-text, #666);
+        opacity: 0;
+        transition: opacity 0.3s ease;
+      `;
+      loadingIndicator.innerHTML = `
+        <div style="display: inline-flex; align-items: center; gap: 8px;">
+          <span style="display: inline-block; width: 16px; height: 16px; border: 2px solid currentColor; border-top-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite;"></span>
+          <span>正在加载更多结果...</span>
+        </div>
+      `;
+      
+      // 添加旋转动画样式（如果还没有）
+      if (!document.getElementById('auto-scroll-loading-style')) {
+        const style = document.createElement('style');
+        style.id = 'auto-scroll-loading-style';
+        style.textContent = `
+          @keyframes spin {
+            to { transform: rotate(360deg); }
+          }
+        `;
+        document.head.appendChild(style);
+      }
+      
+      // 触发淡入动画
+      requestAnimationFrame(() => {
+        loadingIndicator.style.opacity = '1';
+      });
+      
+      // 将加载提示插入到最后一个结果后面
+      if (lastResult && lastResult.parentNode) {
+        lastResult.parentNode.insertBefore(loadingIndicator, lastResult.nextSibling);
+      } else {
+        resultsContainer.appendChild(loadingIndicator);
+      }
+
+      // 设置追加模式
+      isAppendingMode = true;
+      window.isAppendingMode = true;
+      window.savedOldResults = savedOldResults;
+      
+      if (DEBUG) {
+        console.log('准备加载下一页，保存了', savedOldResults.length, '个旧结果');
+        console.log('追加模式已设置:', isAppendingMode);
+      }
+      
+      // 触发点击下一页链接（让 Google CSE 正常加载）
+      setTimeout(() => {
+        if (DEBUG) console.log('准备点击下一页链接');
+        nextPageLink.click();
+      }, 50);
+      
+      return true;
+    }
+
+    // 查找并点击"下一页"按钮的函数
+    function clickNextPage() {
+      if (DEBUG) console.log('=== clickNextPage 被调用 ===');
+      
+      // 如果正在加载，直接返回，避免重复点击
+      if (isLoadingNextPage) {
+        if (DEBUG) console.log('正在加载中，跳过');
+        return false;
+      }
+
+      // 方法1: 查找 Google CSE 的分页容器和当前页
+      const cursorBox = document.querySelector('.gsc-cursor-box');
+      if (!cursorBox) {
+        return false;
+      }
+
+      // 查找当前页的页码元素
+      const currentPageElement = cursorBox.querySelector('.gsc-cursor-current-page');
+      if (!currentPageElement) {
+        return false;
+      }
+
+      // 获取当前页码
+      const currentPage = parseInt(currentPageElement.textContent) || 1;
+      if (DEBUG) console.log('当前页码:', currentPage, '查找下一页:', currentPage + 1);
+
+      // 方法1: 查找所有页码元素（包括链接和非链接）
+      const pageButtons = cursorBox.querySelectorAll('.gsc-cursor-page');
+      if (DEBUG) console.log('找到', pageButtons.length, '个页码按钮');
+      
+      for (let button of pageButtons) {
+        const pageNum = parseInt(button.textContent);
+        if (DEBUG) console.log('检查按钮，页码:', pageNum, '标签:', button.tagName, 'href:', button.href);
+        
+        // 检查是否是下一页（当前页+1）
+        if (pageNum === currentPage + 1) {
+          if (DEBUG) console.log('找到下一页按钮！页码:', pageNum);
+          
+          // 如果是链接，尝试无缝加载
+          if (button.tagName === 'A' && button.href) {
+            if (DEBUG) console.log('按钮是链接，准备调用 loadNextPageSeamlessly');
+            isLoadingNextPage = true;
+            return loadNextPageSeamlessly(button);
+          }
+          
+          // 如果不是链接，尝试查找父元素或子元素中的链接
+          const link = button.closest('a') || button.querySelector('a');
+          if (link && link.href) {
+            if (DEBUG) console.log('找到父/子链接，准备调用 loadNextPageSeamlessly');
+            isLoadingNextPage = true;
+            return loadNextPageSeamlessly(link);
+          }
+          
+          // 如果还是没有链接，尝试触发点击事件（但先保存旧结果）
+          if (button.onclick || button.getAttribute('onclick')) {
+            if (DEBUG) console.log('按钮有 onclick 事件，先保存旧结果再点击');
+            
+            // 保存当前滚动位置
+            savedScrollPosition = window.pageYOffset || document.documentElement.scrollTop;
+            if (DEBUG) console.log('保存滚动位置:', savedScrollPosition);
+            
+            // 设置滚动恢复模式
+            isRestoringScroll = true;
+            
+            // 使用 requestAnimationFrame 监控并恢复滚动位置（性能更好）
+            const restoreScroll = () => {
+              if (!isRestoringScroll) return;
+              
+              const currentScroll = window.pageYOffset || document.documentElement.scrollTop;
+              if (Math.abs(currentScroll - savedScrollPosition) > 1 && savedScrollPosition > 0) {
+                window.scrollTo({
+                  top: savedScrollPosition,
+                  behavior: 'instant'
+                });
+              }
+              
+              scrollRestoreRAF = requestAnimationFrame(restoreScroll);
+            };
+            
+            // 停止之前的监控
+            if (scrollRestoreRAF !== null) {
+              cancelAnimationFrame(scrollRestoreRAF);
+            }
+            
+            // 开始监控
+            scrollRestoreRAF = requestAnimationFrame(restoreScroll);
+            
+            // 获取搜索结果容器
+            const resultsContainer = document.querySelector('.gsc-results');
+            if (resultsContainer) {
+              // 保存当前所有搜索结果（深拷贝）
+              const allCurrentResults = Array.from(resultsContainer.querySelectorAll('.gsc-webResult'));
+              savedOldResults = allCurrentResults.map(result => result.cloneNode(true));
+              
+              // 找到最后一个结果，用于插入加载提示
+              const lastResult = allCurrentResults[allCurrentResults.length - 1];
+              
+              // 创建一个加载提示（带动画效果）
+              const loadingIndicator = document.createElement('div');
+              loadingIndicator.id = 'auto-scroll-loading';
+              loadingIndicator.style.cssText = `
+                text-align: center;
+                padding: 20px;
+                color: var(--color-text, #666);
+                opacity: 0;
+                transition: opacity 0.3s ease;
+              `;
+              loadingIndicator.innerHTML = `
+                <div style="display: inline-flex; align-items: center; gap: 8px;">
+                  <span style="display: inline-block; width: 16px; height: 16px; border: 2px solid currentColor; border-top-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite;"></span>
+                  <span>正在加载更多结果...</span>
+                </div>
+              `;
+              
+              // 添加旋转动画样式（如果还没有）
+              if (!document.getElementById('auto-scroll-loading-style')) {
+                const style = document.createElement('style');
+                style.id = 'auto-scroll-loading-style';
+                style.textContent = `
+                  @keyframes spin {
+                    to { transform: rotate(360deg); }
+                  }
+                `;
+                document.head.appendChild(style);
+              }
+              
+              // 触发淡入动画
+              requestAnimationFrame(() => {
+                loadingIndicator.style.opacity = '1';
+              });
+              
+              // 将加载提示插入到最后一个结果后面
+              if (lastResult && lastResult.parentNode) {
+                lastResult.parentNode.insertBefore(loadingIndicator, lastResult.nextSibling);
+              } else {
+                resultsContainer.appendChild(loadingIndicator);
+              }
+
+              // 设置追加模式
+              isAppendingMode = true;
+              window.isAppendingMode = true;
+              window.savedOldResults = savedOldResults;
+              
+              if (DEBUG) {
+                console.log('准备加载下一页，保存了', savedOldResults.length, '个旧结果');
+                console.log('追加模式已设置:', isAppendingMode);
+              }
+            }
+            
+            isLoadingNextPage = true;
+            button.click();
+            setTimeout(() => {
+              isLoadingNextPage = false;
+            }, 2000);
+            return true;
+          }
+          
+          if (DEBUG) console.log('下一页按钮不是链接且没有 onclick，无法处理');
+        }
+      }
+      
+      if (DEBUG) console.log('方法1未找到下一页按钮');
+
+      // 方法2: 查找所有链接，检查是否有"下一页"文本
+      const allLinks = cursorBox.querySelectorAll('a');
+      for (let link of allLinks) {
+        const text = link.textContent.trim();
+        // 检查是否是"下一页"按钮
+        if ((text === '下一页' || text === '>' || text === 'Next' || text === '›' || text === '»') && link.href) {
+          isLoadingNextPage = true;
+          return loadNextPageSeamlessly(link);
+        }
+      }
+
+      // 方法3: 查找所有可点击的分页链接（页码大于当前页的第一个）
+      const allPageLinks = cursorBox.querySelectorAll('a.gsc-cursor-page');
+      for (let link of allPageLinks) {
+        const pageNum = parseInt(link.textContent);
+        if (pageNum > currentPage && link.href) {
+          isLoadingNextPage = true;
+          return loadNextPageSeamlessly(link);
+        }
+      }
+
+      // 方法4: 尝试查找包含数字的链接，且数字大于当前页
+      for (let link of allLinks) {
+        const text = link.textContent.trim();
+        const pageNum = parseInt(text);
+        if (pageNum === currentPage + 1 && link.href) {
+          isLoadingNextPage = true;
+          return loadNextPageSeamlessly(link);
+        }
+      }
+
+      return false;
+    }
+
+    // 检测是否滚动到底部的函数
+    function checkScrollBottom() {
+      // 清除之前的定时器（防抖处理）
+      if (scrollTimeout) {
+        clearTimeout(scrollTimeout);
+      }
+
+      // 设置新的定时器，延迟执行检查（防抖）
+      scrollTimeout = setTimeout(() => {
+        // 检查是否存在分页按钮，如果不存在则返回
+        const cursorBox = document.querySelector('.gsc-cursor-box');
+        if (!cursorBox) {
+          return; // 没有分页容器，说明可能还没有搜索结果或只有一页
+        }
+
+        // 检查是否存在下一页按钮
+        const currentPageElement = cursorBox.querySelector('.gsc-cursor-current-page');
+        if (!currentPageElement) {
+          return; // 没有当前页标记，说明分页还没准备好
+        }
+
+        // 获取页面滚动信息
+        const scrollTop = window.pageYOffset || document.documentElement.scrollTop;
+        const windowHeight = window.innerHeight;
+        const documentHeight = document.documentElement.scrollHeight;
+
+        // 计算距离底部的距离（当距离底部小于 100px 时触发）
+        const distanceToBottom = documentHeight - (scrollTop + windowHeight);
+
+        // 如果接近底部（距离小于 100px），自动加载下一页
+        if (distanceToBottom < 100 && !isLoadingNextPage) {
+          clickNextPage();
+        }
+      }, 300); // 300ms 防抖延迟
+    }
+
+
+    // 设置搜索结果渲染回调
+    function setupResultsRenderedCallback() {
+      const myWebResultsRenderedCallback = () => {
+        if (DEBUG) console.log('=== Google CSE 渲染回调被触发 ===');
+        
+        const resultsContainer = document.querySelector('.gsc-results');
+        if (!resultsContainer) {
+          if (DEBUG) console.error('渲染回调中未找到搜索结果容器');
+          return;
+        }
+
+        // 获取当前页码
+        const cursorBox = document.querySelector('.gsc-cursor-box');
+        const currentPageElement = cursorBox?.querySelector('.gsc-cursor-current-page');
+        const currentPage = currentPageElement ? parseInt(currentPageElement.textContent) || 1 : 1;
+
+        // 获取当前所有结果
+        const currentResults = Array.from(resultsContainer.querySelectorAll('.gsc-webResult'));
+        if (DEBUG) {
+          console.log('渲染回调 - 当前页码:', currentPage, '结果数量:', currentResults.length);
+          console.log('渲染回调 - 追加模式:', isAppendingMode, '保存的旧结果数:', savedOldResults.length);
+        }
+
+        // 如果处于追加模式，检查是否需要追加旧结果
+        if (isAppendingMode && savedOldResults.length > 0) {
+          if (DEBUG) console.log('检测到追加模式，当前结果数:', currentResults.length, '保存的旧结果数:', savedOldResults.length);
+          
+          // 检查旧结果是否还存在
+          const oldResultsStillExist = savedOldResults.some(oldResult => {
+            const oldTitle = oldResult.querySelector('.gs-title')?.textContent;
+            return currentResults.some(newResult => 
+              newResult.querySelector('.gs-title')?.textContent === oldTitle
+            );
+          });
+
+          if (DEBUG) console.log('旧结果是否还存在:', oldResultsStillExist);
+
+          // 如果旧结果不存在了（被替换了），需要追加回去
+          if (!oldResultsStillExist && currentResults.length > 0) {
+            if (DEBUG) console.log('检测到内容被替换，准备追加旧结果');
+            
+            // 延迟执行，确保 Google CSE 完成渲染
+            setTimeout(() => {
+              const finalResults = Array.from(resultsContainer.querySelectorAll('.gsc-webResult'));
+              if (DEBUG) console.log('延迟检查，最终结果数:', finalResults.length);
+              
+              // 再次检查旧结果是否存在
+              const stillMissing = savedOldResults.filter(oldResult => {
+                const oldTitle = oldResult.querySelector('.gs-title')?.textContent;
+                return !finalResults.some(newResult => 
+                  newResult.querySelector('.gs-title')?.textContent === oldTitle
+                );
+              });
+
+              if (DEBUG) console.log('需要追加的旧结果数:', stillMissing.length);
+
+              // 如果旧结果确实不存在，追加回去
+              if (stillMissing.length > 0 && finalResults.length > 0) {
+                if (DEBUG) console.log('开始追加', stillMissing.length, '个旧结果');
+                
+                // 找到第一个新结果的位置
+                const firstNewResult = finalResults[0];
+                const resultsParent = firstNewResult.parentNode;
+
+                // 将保存的旧结果插入到新结果前面
+                stillMissing.forEach((oldResult, index) => {
+                  // 处理旧结果的链接
+                  const links = oldResult.querySelectorAll('a.gs-title');
+                  links.forEach((anchor) => {
+                    anchor.removeAttribute('data-cturl');
+                    anchor.removeAttribute('data-ctorig');
+                  });
+                  
+                  // 插入到第一个新结果前面
+                  resultsParent.insertBefore(oldResult, firstNewResult);
+                  if (DEBUG) console.log('已追加第', index + 1, '个旧结果');
+                  
+                  // 添加到累积结果中
+                  const title = oldResult.querySelector('.gs-title')?.textContent;
+                  if (title) {
+                    accumulatedResults.set(title, oldResult);
+                  }
+                });
+
+                // 将新结果也添加到累积结果中
+                finalResults.forEach(result => {
+                  const title = result.querySelector('.gs-title')?.textContent;
+                  if (title && !accumulatedResults.has(title)) {
+                    accumulatedResults.set(title, result);
+                  }
+                });
+                
+                if (DEBUG) console.log('追加完成，当前总结果数:', resultsContainer.querySelectorAll('.gsc-webResult').length);
+                
+                // 停止滚动位置监控
+                if (scrollRestoreRAF !== null) {
+                  cancelAnimationFrame(scrollRestoreRAF);
+                  scrollRestoreRAF = null;
+                }
+                
+                // 最终恢复滚动位置（确保位置正确）
+                if (savedScrollPosition > 0) {
+                  // 使用 requestAnimationFrame 确保 DOM 更新完成后再滚动
+                  requestAnimationFrame(() => {
+                    window.scrollTo({
+                      top: savedScrollPosition,
+                      behavior: 'instant' // 使用 instant 避免动画，实现无感
+                    });
+                    if (DEBUG) console.log('已恢复滚动位置到:', savedScrollPosition);
+                    isRestoringScroll = false;
+                  });
+                } else {
+                  isRestoringScroll = false;
+                }
+              }
+
+              // 移除加载提示
+              const loadingEl = document.getElementById('auto-scroll-loading');
+              if (loadingEl) {
+                loadingEl.remove();
+              }
+
+              // 处理所有结果的链接
+              const allLinks = resultsContainer.querySelectorAll('a.gs-title');
+              allLinks.forEach((anchor) => {
+                anchor.removeAttribute('data-cturl');
+                anchor.removeAttribute('data-ctorig');
+              });
+
+              // 重置状态
+              isAppendingMode = false;
+              window.isAppendingMode = false;
+              savedOldResults = [];
+              window.savedOldResults = [];
+              isLoadingNextPage = false;
+            }, 800);
+          } else if (oldResultsStillExist) {
+            // 如果旧结果还存在，说明可能是追加而不是替换，移除加载提示即可
+            if (DEBUG) console.log('旧结果仍然存在，可能是追加模式');
+            const loadingEl = document.getElementById('auto-scroll-loading');
+            if (loadingEl) {
+              loadingEl.remove();
+            }
+            
+            // 停止滚动位置监控
+            if (scrollRestoreRAF !== null) {
+              cancelAnimationFrame(scrollRestoreRAF);
+              scrollRestoreRAF = null;
+            }
+            isRestoringScroll = false;
+            
+            isAppendingMode = false;
+            window.isAppendingMode = false;
+            savedOldResults = [];
+            window.savedOldResults = [];
+            isLoadingNextPage = false;
+          }
+        }
+
+        // 如果页码增加了，更新页码
+        if (currentPage > lastPageNumber) {
+          lastPageNumber = currentPage;
+        } else if (currentPage === 1) {
+          // 如果是第一页，重置累积结果
+          accumulatedResults.clear();
+          currentResults.forEach(result => {
+            const title = result.querySelector('.gs-title')?.textContent;
+            if (title) {
+              accumulatedResults.set(title, result);
+            }
+          });
+          lastPageNumber = 1;
+        }
+
+        // 处理链接
+        const links = document.querySelectorAll('a.gs-title');
+        links.forEach((anchor) => {
+          anchor.removeAttribute('data-cturl');
+          anchor.removeAttribute('data-ctorig');
+        });
+
+        // 设置搜索标题，多页签时更好切换
+        const inputContent = document.getElementsByName('search')[0]?.value || '';
+        if (inputContent) {
+          document.title = inputContent + ' - Luxirty Search';
+        }
+
+        // 每次搜索结果渲染完成后，重置加载标志
+        if (!isAppendingMode) {
+          isLoadingNextPage = false;
+        }
+      };
+
+      // 将回调注册到 Google Custom Search 引擎对象
+      window.__gcse || (window.__gcse = {});
+      window.__gcse.searchCallbacks = {
+        web: {
+          rendered: myWebResultsRenderedCallback,
+        },
+      };
+      
+      if (DEBUG) console.log('Google CSE 渲染回调已注册');
+      
+      // 也尝试直接设置（某些情况下可能需要）
+      if (window.__gcse && window.__gcse.searchCallbacks) {
+        window.__gcse.searchCallbacks.web = window.__gcse.searchCallbacks.web || {};
+        window.__gcse.searchCallbacks.web.rendered = myWebResultsRenderedCallback;
+        if (DEBUG) console.log('Google CSE 渲染回调已重新设置');
+      }
+    }
+
+    // 设置滚动监听器（只添加一次）
+    let scrollListenerAdded = false;
+    function setupAutoScroll() {
+      if (!scrollListenerAdded) {
+        // 监听窗口滚动事件
+        window.addEventListener('scroll', checkScrollBottom, { passive: true });
+        
+        // 也监听鼠标滚轮事件（某些情况下滚动事件可能不会触发）
+        window.addEventListener('wheel', checkScrollBottom, { passive: true });
+        
+        scrollListenerAdded = true;
+      }
+    }
+
+    // 将函数暴露到全局作用域，方便调试（可选）
+    // 在浏览器控制台可以调用 window.testAutoScroll() 来测试
+    window.testAutoScroll = function() {
+      console.log('=== 自动翻页功能测试 ===');
+      const cursorBox = document.querySelector('.gsc-cursor-box');
+      console.log('分页容器:', cursorBox ? '找到' : '未找到');
+      
+      if (cursorBox) {
+        const currentPage = cursorBox.querySelector('.gsc-cursor-current-page');
+        console.log('当前页元素:', currentPage ? '找到' : '未找到');
+        if (currentPage) {
+          const currentPageNum = parseInt(currentPage.textContent) || 1;
+          console.log('当前页码:', currentPageNum);
+          
+          // 详细检查所有页码按钮
+          const pageButtons = cursorBox.querySelectorAll('.gsc-cursor-page');
+          console.log('页码按钮数量:', pageButtons.length);
+          
+          console.log('--- 页码按钮详情 ---');
+          pageButtons.forEach((btn, index) => {
+            const pageNum = parseInt(btn.textContent);
+            const isLink = btn.tagName === 'A';
+            const hasHref = btn.href || (btn.closest('a') && btn.closest('a').href);
+            const isNextPage = pageNum === currentPageNum + 1;
+            console.log(`按钮 ${index + 1}: 页码=${pageNum}, 标签=${btn.tagName}, 是链接=${isLink}, 有href=${!!hasHref}, 是下一页=${isNextPage}`);
+          });
+          
+          // 查找下一页按钮
+          const nextPageNum = currentPageNum + 1;
+          const nextPageButton = Array.from(pageButtons).find(btn => {
+            return parseInt(btn.textContent) === nextPageNum;
+          });
+          
+          if (nextPageButton) {
+            console.log('找到下一页按钮:', nextPageButton);
+            console.log('按钮类型:', nextPageButton.tagName);
+            console.log('按钮文本:', nextPageButton.textContent);
+            console.log('按钮href:', nextPageButton.href || nextPageButton.closest('a')?.href);
+          } else {
+            console.log('未找到下一页按钮（页码=' + nextPageNum + '）');
+          }
+        }
+        
+        // 尝试点击下一页
+        console.log('--- 尝试点击下一页 ---');
+        const result = clickNextPage();
+        console.log('点击下一页结果:', result ? '成功' : '失败');
+      }
+    };
+
+
+    // 等待 Google CSE 加载完成
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', () => {
+        setupResultsRenderedCallback();
+        setupAutoScroll(); // 初始化自动滚动监听
+      });
+    } else {
+      setupResultsRenderedCallback();
+      setupAutoScroll(); // 初始化自动滚动监听
+    }
+  </script>
+</BaseLayout>
+
+<style>
+.my-container {
+  display: flex;
+  flex-direction: column;
+  /* 让子元素垂直排列 */
+  min-height: 100vh;
+  /* 让容器占满整个视窗高度 */
+  width: 100%;
+  /* 宽度占满整个视窗 */
+  min-width: 320px;
+  margin: 0;
+  /* 移除自动居中，改为靠左对齐 */
+  box-sizing: border-box;
+  padding: 0 20px;
+}
+
+.search-container {
+  display: flex;
+  align-items: center;
+  margin-bottom: 20px;
+  margin-top: 26px;
+  min-height: 48px;
+  position: sticky;
+  /* 粘性定位，滚动时固定在顶部 */
+  top: 0;
+  /* 距离顶部0px */
+  background-color: var(--color-background, #ffffff);
+  /* 背景色，确保内容不透过 */
+  z-index: 100;
+  /* 确保在其他内容之上 */
+  padding: 16px 0;
+  /* 上下内边距，增加视觉空间 */
+  padding-left: 28px;
+  /* 左边内边距 */
+  padding-right: 20px;
+  /* 右边内边距，与容器对齐 */
+  margin-left: -20px;
+  /* 负左边距，延伸到容器边缘 */
+  margin-right: -20px;
+  /* 负右边距，延伸到容器边缘 */
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.05);
+  /* 添加轻微阴影，增强固定效果 */
+}
+
+.search-title {
+  font-size: 24px;
+  color: #58636f;
+  margin-right: 20px;
+  white-space: nowrap;
+  user-select: none;
+  cursor: pointer;
+  /* 防止标题文字被选中 */
+}
+
+/* 针对小屏幕的样式 */
+@media (max-width: 600px) {
+  .search-container {
+    flex-direction: column;
+    align-items: center;
+    margin-bottom: 10px;
+    margin-top: 10px;
+    padding-left: 20px;
+    /* 小屏幕时减少左边距 */
+    padding-right: 20px;
+    /* 小屏幕时右边距 */
+    margin-left: -20px;
+    /* 负左边距，延伸到容器边缘 */
+    margin-right: -20px;
+    /* 负右边距，延伸到容器边缘 */
+    min-height: 48px;
+  }
+
+  .search-title {
+    font-size: 20px;
+    margin-bottom: 10px;
+    margin-right: 0;
+  }
+}
+
+/* 黑暗模式样式 */
+@media (prefers-color-scheme: dark) {
+  .search-container {
+    background-color: var(--color-background, #1a1a1a);
+    /* 深色模式下的背景色 */
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
+    /* 深色模式下更明显的阴影 */
+  }
+
+  .search-title {
+    color: #d1d5db;
+    /* 黑暗模式下的颜色 */
+  }
+}
+
+.search-result-zone {
+  flex-grow: 1;
+  /* 让搜索结果区占据剩余空间 */
+}
+
+/* Footer styles */
+footer {
+  background-color: #f8f9fa;
+  text-align: center;
+  padding: 10px 0;
+  font-size: 14px;
+  color: #6c757d;
+  border-top: 1px solid #dee2e6;
+  margin-top: 36px;
+}
+
+/* 链接样式 */
+footer a {
+  color: #156bc8; /* 白天模式下的鲜明蓝色 */
+  font-weight: bold; /* 加粗字体 */
+  transition: color 0.3s ease, text-shadow 0.3s ease; /* 添加文本阴影过渡 */
+}
+
+/* 深色模式适配 */
+@media (prefers-color-scheme: dark) {
+  footer {
+    background-color: #1a1a1a; /* 深色背景 */
+  }
+  
+  footer a {
+    color: #ffffff; /* 明亮的链接颜色 */
+  }
+}
+
+/* 鼠标悬停效果 */
+footer a:hover {
+  color: #0056b3; /* 鼠标悬停时的深蓝色 */
+  text-decoration: underline; /* 添加下划线 */
+  text-shadow: 0 0 5px rgba(0, 123, 255, 0.5); /* 鼠标悬停时添加阴影 */
+}
+
+footer img {
+  width: 16px;
+  height: 16px;
+  vertical-align: text-top;
+  margin-right: 3px;
+  opacity: 0.8;
+}
+
+@media (prefers-color-scheme: dark) {
+  footer {
+    background-color: #222222;
+    /* 深色背景 */
+    color: #cccccc;
+    /* 浅灰色字体，确保可读性 */
+    border-top: 1px solid #444444;
+    /* 深色边框 */
+  }
+
+  footer a {
+    color: #80a0c2;
+    /* 链接颜色改为浅色 */
+  }
+
+  footer a:hover {
+    color: #a0c3e0;
+    /* 悬停时的链接颜色略微加亮 */
+  }
+
+  footer img {
+    opacity: 0.9;
+    /* 提高图像的亮度，适应深色背景 */
+  }
+}
+</style>
+

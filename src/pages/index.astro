@@ -1,4 +1,10 @@
-<template>
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+
+const googleCseCx = import.meta.env.VITE_GOOGLE_CSE_CX;
+---
+
+<BaseLayout>
   <div class="home">
     <div class="about">
       <a href="https://luxirty.com/posts/luxirty-search/" target="_blank">关于</a>
@@ -20,20 +26,17 @@
       </p>
     </footer>
   </div>
-</template>
 
-<script>
-export default {
-  mounted() {
+  <script define:vars={{ googleCseCx }}>
+    // 动态加载 Google CSE 脚本
     const script = document.createElement('script');
-    script.src = `https://cse.google.com/cse.js?cx=${import.meta.env.VITE_GOOGLE_CSE_CX}`;
+    script.src = `https://cse.google.com/cse.js?cx=${googleCseCx}`;
     script.async = true;
     document.body.appendChild(script);
-  }
-};
-</script>
+  </script>
+</BaseLayout>
 
-<style scoped>
+<style>
 .home {
   position: relative;
   height: 100vh;
@@ -47,6 +50,7 @@ export default {
   top: 35vh; /* 从 30vh 增加到 35vh */
   font-size: 48px;
   font-weight: bold;
+  color: var(--color-text);
 }
 
 .search-container {
@@ -133,3 +137,4 @@ footer a:hover {
   }
 }
 </style>
+
